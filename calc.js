@@ -123,3 +123,72 @@ export function alertasPago(s, hoy = hoyStr()) {
   }
   return out.sort((a, b) => a.dias - b.dias);
 }
+
+// ---------- Estadísticas (v4) ----------
+// Todo se calcula sobre meses cerrados: los anteriores al mes de hoy. Los meses sin movimientos usan el
+// histórico importado (config.historico: ingresos y gasto totales, sin detalle por concepto).
+export function datosMes(s, ym) {
+  const r = resumenMes(s, ym);
+  const h = (s.config?.historico || []).find((x) => x.mes === ym);
+  if (!r.movs.length && h) return { ym, ingresos: +h.ingresos || 0, gasto: +h.gasto || 0, plan: +h.plan || 0, detalle: false };
+  const hay = r.movs.length || s.meses[ym];
+  return { ym, ingresos: r.ingresoReal, gasto: r.totalReal, plan: r.totalPlan, detalle: true, vacio: !hay };
+}
+// Los n meses cerrados más recientes, del más antiguo al más reciente. Los que no tienen datos se omiten.
+export function serieMensual(s, n = 5, hoy = hoyStr()) {
+  const ymHoy = hoy.slice(0, 7);
+  return Array.from({ length: n }, (_, i) => addMonths(ymHoy, i - n)).map((ym) => datosMes(s, ym)).filter((m) => !m.vacio && (m.gasto || m.ingresos));
+}
+// Franja de gasto normal: promedio ± 1 desviación estándar muestral (n − 1) de los meses de la serie.
+export function bandaNormal(serie) {
+  const xs = serie.map((m) => m.gasto); if (!xs.length) return null;
+  const media = xs.reduce((a, b) => a + b, 0) / xs.length;
+  const desv = xs.length > 1 ? Math.sqrt(xs.reduce((a, x) => a + (x - media) ** 2, 0) / (xs.length - 1)) : 0;
+  return { media, desv, min: media - desv, max: media + desv };
+}
+export const posicionEnBanda = (b, x) => (!b ? null : x > b.max ? 'arriba' : x < b.min ? 'debajo' : 'dentro');
+// Margen = (ingresos − gastos) / ingresos. Lo apartado al fondo cuenta como gasto.
+export const margenMensual = (serie) => serie.map((m) => ({ ym: m.ym, ingresos: m.ingresos, gasto: m.gasto, libre: m.ingresos - m.gasto, margen: m.ingresos ? (m.ingresos - m.gasto) / m.ingresos : null }));
+// Gasto real de un mes por categoría, en % del gasto y en % del ingreso; "sin asignar" es lo que no se gastó.
+export function repartoPorCategoria(s, ym) {
+  const r = resumenMes(s, ym);
+  const total = r.totalReal, ing = r.ingresoReal;
+  const cats = categorias(s).map((c) => ({ id: c.id, nombre: c.nombre, color: c.color, monto: r.porCat[c.id]?.real || 0 }));
+  const otros = r.porCat.otros?.real || 0;
+  if (otros) cats.push({ id: 'otros', nombre: 'Otros', color: '#8A8F98', monto: otros });
+  return { ym, total, ingresos: ing, cats: cats.map((c) => ({ ...c, pctGasto: total ? c.monto / total : 0, pctIngreso: ing ? c.monto / ing : 0 })),
+    sinAsignar: ing ? Math.max(0, ing - total) / ing : 0 };
+}
+export function topConceptos(s, categoria, ym, n = 4) {
+  const r = resumenMes(s, ym);
+  return Object.entries(r.real).filter(([id]) => (concepto(s, id)?.categoria || 'otros') === categoria)
+    .map(([id, monto]) => ({ id, nombre: concepto(s, id)?.nombre || 'Sin concepto', monto })).sort((a, b) => b.monto - a.monto).slice(0, n);
+}
+// Gasto variable: conceptos sin día fijo de pago, sin el ahorro para metas. Compara lo gastado del plan
+// variable con la parte del mes que ya pasó. Idea propia de Nido, no de un estudio.
+export function conceptosVariables(s) {
+  return conceptosActivos(s).filter((c) => !c.diaPago && c.id !== 'metas' && c.id !== s.config?.fondoConceptoId);
+}
+export function ritmoVariable(s, ym, hoy = hoyStr()) {
+  const r = resumenMes(s, ym), vs = conceptosVariables(s);
+  const plan = vs.reduce((a, c) => a + (+r.plan[c.id] || 0), 0);
+  const real = vs.reduce((a, c) => a + (r.real[c.id] || 0), 0);
+  const [y, m] = ym.split('-').map(Number), dias = new Date(y, m, 0).getDate();
+  const dia = hoy.slice(0, 7) === ym ? +hoy.slice(8, 10) : hoy.slice(0, 7) > ym ? dias : 0;
+  const avance = plan ? real / plan : null, tiempo = dia / dias;
+  return { ym, conceptos: vs, plan, real, dia, dias, avance, tiempo,
+    estado: avance === null ? null : avance > tiempo + 0.1 ? 'rapido' : avance < tiempo - 0.1 ? 'lento' : 'parejo' };
+}
+// Grupos de la Encuesta Nacional de Presupuestos de los Hogares (DANE, 2016-2017), por nombre de concepto.
+export const DANE = [
+  { id: 'vivienda', nombre: 'Vivienda y servicios', nacional: 0.287, re: /arriendo|servicios p[uú]blicos|administraci[oó]n|hipoteca/i },
+  { id: 'alimentos', nombre: 'Alimentos', nacional: 0.159, re: /mercado|alimenta|supermercado/i },
+  { id: 'transporte', nombre: 'Transporte', nacional: 0.095, re: /transporte|gasolina|combustible/i },
+];
+// Parte del gasto de consumo (necesidades y estilo de vida) que va a cada grupo del DANE.
+export function comparaDane(s, ym) {
+  const r = resumenMes(s, ym);
+  const consumo = Object.entries(r.real).filter(([id]) => ['necesidad', 'estilo'].includes(concepto(s, id)?.categoria));
+  const total = consumo.reduce((a, [, v]) => a + v, 0);
+  return { ym, total, grupos: DANE.map((g) => { const monto = consumo.filter(([id]) => g.re.test(concepto(s, id)?.nombre || '')).reduce((a, [, v]) => a + v, 0); return { ...g, monto, hogar: total ? monto / total : 0 }; }) };
+}

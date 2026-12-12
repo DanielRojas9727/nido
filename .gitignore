@@ -1,0 +1,16 @@
+# Datos reales del hogar: nunca al repositorio (es público)
+nido-datos.json
+local/
+
+# Respaldos exportados desde la app (contienen finanzas reales)
+nido-respaldo-*.json
+nido-movimientos-*.csv
+Respaldos/
+
+# Material de trabajo, no forma parte de la app
+referencias/
+Claude outputs/
+.impeccable/
+
+# Documentos de trabajo locales
+ESPECIFICACION-NIDO-NOCHE.md

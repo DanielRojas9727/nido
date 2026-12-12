@@ -44,6 +44,16 @@ async function initDemo() {
     novedad: async (texto) => { mem.novedades.unshift({ id: uid(), autor: 'demo', nombre: 'Daniel', texto, ts: Date.now() }); sync(); },
     marcarVisto: async () => { state.perfil = { vistoHasta: Date.now() }; emit(); },
     login: async () => {}, logout: async () => location.reload(),
+    // Respaldo de prueba: los datos demo en memoria (local/seed.json + lo que se haya registrado en esta sesión)
+    exportar: async () => {
+      const porId = (arr) => Object.fromEntries(arr.map(({ id, ...d }) => [id, d]));
+      const m = structuredClone(mem);
+      return {
+        raiz: { ruta: 'hogar/principal', datos: m.config },
+        colecciones: { conceptos: porId(m.conceptos), meses: m.meses, movimientos: porId(m.movimientos), deudas: porId(m.deudas), novedades: porId(m.novedades), usuarios: { demo: { vistoHasta: state.perfil?.vistoHasta || 0, email: 'demo@local' } } },
+        errores: [],
+      };
+    },
   };
   state.ready = true; sync();
 }
@@ -95,6 +105,20 @@ async function initFirebase() {
       try { await A.signInWithPopup(auth, p); } catch (e) { if (String(e.code).includes('popup')) await A.signInWithRedirect(auth, p); else throw e; }
     },
     logout: () => A.signOut(auth),
+    // Respaldo: SOLO LECTURA de todo hogar/principal/**. Lee del servidor (no del caché local, que puede estar
+    // incompleto: por ejemplo, las novedades se escuchan con límite de 60). Sin conexión, falla con aviso.
+    exportar: async () => {
+      const SUB = ['conceptos', 'meses', 'movimientos', 'deudas', 'novedades', 'usuarios'];
+      const raiz = await F.getDocFromServer(cfgRef);
+      const out = { raiz: { ruta: H, datos: raiz.exists() ? raiz.data() : null }, colecciones: {}, errores: [] };
+      for (const n of SUB) {
+        try {
+          const s = await F.getDocsFromServer(col(n));
+          out.colecciones[n] = Object.fromEntries(s.docs.map((d) => [d.id, d.data()]));
+        } catch (e) { out.errores.push(`${n}: ${e.code || e.message}`); }
+      }
+      return out;
+    },
     // Carga inicial de datos (solo si la base está vacía). Se usa una única vez.
     importar: async (seed) => {
       const snap = await F.getDoc(cfgRef);
